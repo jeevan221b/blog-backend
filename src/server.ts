@@ -1,5 +1,8 @@
+import "dotenv/config";
+import bcrypt from "bcryptjs";
 import cors from "cors";
 import express from "express";
+import { requireAdmin, signAdminToken } from "./auth.js";
 import { db } from "./db.js";
 
 const app = express();
@@ -14,6 +17,37 @@ app.get("/api/health", (_req, res) => {
     status: "ok",
     service: "blog-backend",
   });
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const { password } = req.body ?? {};
+    const passwordHash = process.env.ADMIN_PASSWORD_HASH;
+
+    if (!passwordHash) {
+      console.error("ADMIN_PASSWORD_HASH is not set in .env");
+      res.status(500).json({ error: "Server auth is not configured." });
+      return;
+    }
+
+    if (typeof password !== "string" || password === "") {
+      res.status(400).json({ error: "Password is required." });
+      return;
+    }
+
+    const isMatch = await bcrypt.compare(password, passwordHash);
+
+    if (!isMatch) {
+      res.status(401).json({ error: "Incorrect password." });
+      return;
+    }
+
+    const token = signAdminToken();
+    res.json({ token });
+  } catch (err) {
+    console.error("POST /api/auth/login failed:", err);
+    res.status(500).json({ error: "Login failed." });
+  }
 });
 
 app.get("/api/posts", (_req, res) => {
@@ -60,7 +94,50 @@ app.get("/api/posts/:slug", (req, res) => {
   }
 });
 
-app.post("/api/posts", (req, res) => {
+app.get("/api/admin/posts", requireAdmin, (_req, res) => {
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, slug, title, description, content, cover_image,
+                category, published, created_at, updated_at, published_at
+         FROM posts
+         ORDER BY updated_at DESC`,
+      )
+      .all();
+
+    res.json(rows);
+  } catch (err) {
+    console.error("GET /api/admin/posts failed:", err);
+    res.status(500).json({ error: "Failed to fetch posts." });
+  }
+});
+
+app.get("/api/admin/posts/:slug", requireAdmin, (req, res) => {
+  try {
+    const slug = req.params.slug as string;
+
+    const row = db
+      .prepare(
+        `SELECT id, slug, title, description, content, cover_image,
+                category, published, created_at, updated_at, published_at
+         FROM posts
+         WHERE slug = ?`,
+      )
+      .get(slug);
+
+    if (!row) {
+      res.status(404).json({ error: "Post not found." });
+      return;
+    }
+
+    res.json(row);
+  } catch (err) {
+    console.error("GET /api/admin/posts/:slug failed:", err);
+    res.status(500).json({ error: "Failed to fetch post." });
+  }
+});
+
+app.post("/api/posts", requireAdmin, (req, res) => {
   try {
     const {
       slug,
@@ -130,9 +207,9 @@ app.post("/api/posts", (req, res) => {
   }
 });
 
-app.put("/api/posts/:slug", (req, res) => {
+app.put("/api/posts/:slug", requireAdmin, (req, res) => {
   try {
-    const { slug: currentSlug } = req.params;
+    const currentSlug = req.params.slug as string;
 
     const existing: any = db
       .prepare(`SELECT * FROM posts WHERE slug = ?`)
@@ -241,9 +318,9 @@ app.put("/api/posts/:slug", (req, res) => {
   }
 });
 
-app.delete("/api/posts/:slug", (req, res) => {
+app.delete("/api/posts/:slug", requireAdmin, (req, res) => {
   try {
-    const { slug } = req.params;
+    const slug = req.params.slug as string;
 
     const existing = db
       .prepare(`SELECT id FROM posts WHERE slug = ?`)
