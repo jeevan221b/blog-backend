@@ -241,6 +241,28 @@ app.put("/api/posts/:slug", (req, res) => {
   }
 });
 
+app.delete("/api/posts/:slug", (req, res) => {
+  try {
+    const { slug } = req.params;
+
+    const existing = db
+      .prepare(`SELECT id FROM posts WHERE slug = ?`)
+      .get(slug);
+
+    if (!existing) {
+      res.status(404).json({ error: "Post not found." });
+      return;
+    }
+
+    db.prepare(`DELETE FROM posts WHERE slug = ?`).run(slug);
+
+    res.status(204).end();
+  } catch (err) {
+    console.error("DELETE /api/posts/:slug failed:", err);
+    res.status(500).json({ error: "Failed to delete post." });
+  }
+});
+
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Blog backend running on port ${PORT}`);
 });
