@@ -34,6 +34,7 @@ app.get("/api/posts", (_req, res) => {
     res.status(500).json({ error: "Failed to fetch posts." });
   }
 });
+
 app.get("/api/posts/:slug", (req, res) => {
   try {
     const { slug } = req.params;
@@ -126,6 +127,117 @@ app.post("/api/posts", (req, res) => {
   } catch (err) {
     console.error("POST /api/posts failed:", err);
     res.status(500).json({ error: "Failed to create post." });
+  }
+});
+
+app.put("/api/posts/:slug", (req, res) => {
+  try {
+    const { slug: currentSlug } = req.params;
+
+    const existing: any = db
+      .prepare(`SELECT * FROM posts WHERE slug = ?`)
+      .get(currentSlug);
+
+    if (!existing) {
+      res.status(404).json({ error: "Post not found." });
+      return;
+    }
+
+    const {
+      slug: newSlug,
+      title,
+      description,
+      content,
+      cover_image,
+      category,
+      published,
+    } = req.body ?? {};
+
+    // Every provided field must be the right type; omitted fields keep their existing value.
+    if (
+      (newSlug !== undefined &&
+        (typeof newSlug !== "string" || newSlug.trim() === "")) ||
+      (title !== undefined &&
+        (typeof title !== "string" || title.trim() === "")) ||
+      (content !== undefined &&
+        (typeof content !== "string" || content.trim() === "")) ||
+      (description !== undefined &&
+        description !== null &&
+        typeof description !== "string") ||
+      (cover_image !== undefined &&
+        cover_image !== null &&
+        typeof cover_image !== "string") ||
+      (category !== undefined &&
+        category !== null &&
+        typeof category !== "string") ||
+      (published !== undefined && typeof published !== "boolean")
+    ) {
+      res
+        .status(400)
+        .json({ error: "One or more fields have an invalid value." });
+      return;
+    }
+
+    const nextSlug = newSlug ?? existing.slug;
+    const nextTitle = title ?? existing.title;
+    const nextDescription =
+      description === undefined ? existing.description : description;
+    const nextContent = content ?? existing.content;
+    const nextCoverImage =
+      cover_image === undefined ? existing.cover_image : cover_image;
+    const nextCategory = category === undefined ? existing.category : category;
+
+    const wasPublished = existing.published === 1;
+    const nextPublished =
+      published === undefined ? existing.published : published ? 1 : 0;
+
+    // Set published_at the first time a post goes live; keep it untouched on later edits
+    // (including unpublishing) so publish history isn't lost.
+    const nextPublishedAt =
+      !wasPublished && nextPublished === 1
+        ? new Date().toISOString()
+        : existing.published_at;
+
+    try {
+      db.prepare(
+        `UPDATE posts
+         SET slug = ?, title = ?, description = ?, content = ?, cover_image = ?,
+             category = ?, published = ?, published_at = ?, updated_at = datetime('now')
+         WHERE id = ?`,
+      ).run(
+        nextSlug,
+        nextTitle,
+        nextDescription,
+        nextContent,
+        nextCoverImage,
+        nextCategory,
+        nextPublished,
+        nextPublishedAt,
+        existing.id,
+      );
+    } catch (err: any) {
+      if (String(err?.message ?? "").includes("UNIQUE")) {
+        res
+          .status(409)
+          .json({ error: "A post with this slug already exists." });
+        return;
+      }
+      throw err;
+    }
+
+    const row = db
+      .prepare(
+        `SELECT id, slug, title, description, content, cover_image,
+                category, published, created_at, updated_at, published_at
+         FROM posts
+         WHERE id = ?`,
+      )
+      .get(existing.id);
+
+    res.json(row);
+  } catch (err) {
+    console.error("PUT /api/posts/:slug failed:", err);
+    res.status(500).json({ error: "Failed to update post." });
   }
 });
 

@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 
 // Same location migrate-posts.mjs already writes to: ~/blog-data/blog.db
-const dataDir = path.join(os.homedir(), "blog-data");
+// const dataDir = path.join(os.homedir(), "blog-data");
+const dataDir = path.join(os.homedir(), "Projects", "blog-data");
 const dbPath = path.join(dataDir, "blog.db");
 
 if (!fs.existsSync(dataDir)) {
