@@ -8,6 +8,13 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 const PORT = 3000;
+// SQLite has no native boolean type, so `published` comes back from better-sqlite3
+// as an integer (0/1). Normalize it to a real boolean before it goes out over the
+// API so clients that echo a fetched post straight back into a PUT (as the admin
+// editor does) send a value our own validation accepts.
+function serializePost(row) {
+    return { ...row, published: Boolean(row.published) };
+}
 app.get("/api/health", (_req, res) => {
     res.json({
         status: "ok",
@@ -49,7 +56,7 @@ app.get("/api/posts", (_req, res) => {
          WHERE published = 1
          ORDER BY published_at DESC, created_at DESC`)
             .all();
-        res.json(rows);
+        res.json(rows.map(serializePost));
     }
     catch (err) {
         console.error("GET /api/posts failed:", err);
@@ -69,7 +76,7 @@ app.get("/api/posts/:slug", (req, res) => {
             res.status(404).json({ error: "Post not found." });
             return;
         }
-        res.json(row);
+        res.json(serializePost(row));
     }
     catch (err) {
         console.error("GET /api/posts/:slug failed:", err);
@@ -84,7 +91,7 @@ app.get("/api/admin/posts", requireAdmin, (_req, res) => {
          FROM posts
          ORDER BY updated_at DESC`)
             .all();
-        res.json(rows);
+        res.json(rows.map(serializePost));
     }
     catch (err) {
         console.error("GET /api/admin/posts failed:", err);
@@ -104,7 +111,7 @@ app.get("/api/admin/posts/:slug", requireAdmin, (req, res) => {
             res.status(404).json({ error: "Post not found." });
             return;
         }
-        res.json(row);
+        res.json(serializePost(row));
     }
     catch (err) {
         console.error("GET /api/admin/posts/:slug failed:", err);
@@ -147,7 +154,7 @@ app.post("/api/posts", requireAdmin, (req, res) => {
          FROM posts
          WHERE id = ?`)
             .get(result.lastInsertRowid);
-        res.status(201).json(row);
+        res.status(201).json(serializePost(row));
     }
     catch (err) {
         console.error("POST /api/posts failed:", err);
@@ -181,7 +188,10 @@ app.put("/api/posts/:slug", requireAdmin, (req, res) => {
             (category !== undefined &&
                 category !== null &&
                 typeof category !== "string") ||
-            (published !== undefined && typeof published !== "boolean")) {
+            (published !== undefined &&
+                typeof published !== "boolean" &&
+                published !== 0 &&
+                published !== 1)) {
             res
                 .status(400)
                 .json({ error: "One or more fields have an invalid value." });
@@ -221,7 +231,7 @@ app.put("/api/posts/:slug", requireAdmin, (req, res) => {
          FROM posts
          WHERE id = ?`)
             .get(existing.id);
-        res.json(row);
+        res.json(serializePost(row));
     }
     catch (err) {
         console.error("PUT /api/posts/:slug failed:", err);
