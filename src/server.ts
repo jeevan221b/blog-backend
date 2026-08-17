@@ -1,7 +1,12 @@
 import "dotenv/config";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import bcrypt from "bcryptjs";
 import cors from "cors";
 import express from "express";
+import multer, { MulterError } from "multer";
 import { requireAdmin, signAdminToken } from "./auth.js";
 import { db } from "./db.js";
 
@@ -11,6 +16,55 @@ app.use(cors());
 app.use(express.json());
 
 const PORT = 3000;
+
+// Same convention as db.ts's blog-data dir: a stable, non-repo location that
+// survives redeploys.
+const uploadsDir = path.join(os.homedir(), "blog-data", "uploads");
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+
+// In production Nginx should serve /uploads/ directly (see deploy notes) for
+// caching and to keep large file I/O off the Node process. This is kept as a
+// fallback so uploads work in dev / anywhere Nginx isn't in front of us yet.
+app.use(
+  "/uploads",
+  express.static(uploadsDir, {
+    maxAge: "1y",
+    immutable: true,
+  }),
+);
+
+const ALLOWED_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: uploadsDir,
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase();
+      cb(null, `${crypto.randomUUID()}${ext}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
+  fileFilter: (_req, file, cb) => {
+    if (!ALLOWED_IMAGE_TYPES.has(file.mimetype)) {
+      cb(new MulterError("LIMIT_UNEXPECTED_FILE", "image"));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+function publicBaseUrl(req: express.Request): string {
+  // Allows overriding for deployments behind a proxy/CDN; falls back to
+  // whatever host the request actually came in on.
+  return process.env.PUBLIC_BASE_URL ?? `${req.protocol}://${req.get("host")}`;
+}
 
 // SQLite has no native boolean type, so `published` comes back from better-sqlite3
 // as an integer (0/1). Normalize it to a real boolean before it goes out over the
@@ -145,6 +199,40 @@ app.get("/api/admin/posts/:slug", requireAdmin, (req, res) => {
     console.error("GET /api/admin/posts/:slug failed:", err);
     res.status(500).json({ error: "Failed to fetch post." });
   }
+});
+
+app.post("/api/admin/uploads", requireAdmin, (req, res) => {
+  upload.single("image")(req, res, (err: unknown) => {
+    if (err instanceof MulterError) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        res.status(400).json({ error: "Image must be 5MB or smaller." });
+        return;
+      }
+      if (err.code === "LIMIT_UNEXPECTED_FILE") {
+        res
+          .status(400)
+          .json({ error: "Unsupported image type. Use JPEG, PNG, WEBP, or GIF." });
+        return;
+      }
+      console.error("POST /api/admin/uploads failed:", err);
+      res.status(400).json({ error: "Upload failed." });
+      return;
+    }
+    if (err) {
+      console.error("POST /api/admin/uploads failed:", err);
+      res.status(500).json({ error: "Upload failed." });
+      return;
+    }
+
+    if (!req.file) {
+      res.status(400).json({ error: "No image provided." });
+      return;
+    }
+
+    res.json({
+      url: `${publicBaseUrl(req)}/uploads/${req.file.filename}`,
+    });
+  });
 });
 
 app.post("/api/posts", requireAdmin, (req, res) => {
