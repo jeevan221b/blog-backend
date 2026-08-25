@@ -30,4 +30,29 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     published_at TEXT
   );
+
+  -- Temporary anonymous visitor activity (for the admin "today's activity" view).
+  -- No PII: session ids are random tokens, not tied to IP/UA/accounts. Rows are
+  -- pruned on a rolling ~24h window by the sweep in activity.ts, so this never
+  -- grows into permanent analytics.
+  CREATE TABLE IF NOT EXISTS visitor_sessions (
+    id TEXT PRIMARY KEY,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+    ended_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS visitor_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    type TEXT NOT NULL, -- 'session_start' | 'post_view' | 'session_end'
+    post_slug TEXT,
+    post_title TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_visitor_events_session_id ON visitor_events(session_id);
+  CREATE INDEX IF NOT EXISTS idx_visitor_events_created_at ON visitor_events(created_at);
+  CREATE INDEX IF NOT EXISTS idx_visitor_sessions_started_at ON visitor_sessions(started_at);
+  CREATE INDEX IF NOT EXISTS idx_visitor_sessions_last_seen_at ON visitor_sessions(last_seen_at);
 `);

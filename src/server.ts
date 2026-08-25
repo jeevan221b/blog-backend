@@ -7,6 +7,14 @@ import bcrypt from "bcryptjs";
 import cors from "cors";
 import express from "express";
 import multer, { MulterError } from "multer";
+import {
+  endSession,
+  getRecentActivity,
+  recordHeartbeat,
+  recordPostView,
+  startActivityCleanup,
+  startSession,
+} from "./activity.js";
 import { requireAdmin, signAdminToken } from "./auth.js";
 import { db } from "./db.js";
 
@@ -440,6 +448,83 @@ app.delete("/api/posts/:slug", requireAdmin, (req, res) => {
     res.status(500).json({ error: "Failed to delete post." });
   }
 });
+
+// --- Anonymous visitor activity -------------------------------------------
+// Temporary, same-day history of anonymous visits for the admin panel. No
+// accounts, no PII (no IP/UA/fingerprinting) - just an opaque session id the
+// frontend holds for the duration of a browsing session. See activity.ts.
+
+app.post("/api/activity/sessions", (_req, res) => {
+  try {
+    const { sessionId, startedAt } = startSession();
+    res.status(201).json({ sessionId, startedAt });
+  } catch (err) {
+    console.error("POST /api/activity/sessions failed:", err);
+    res.status(500).json({ error: "Failed to start session." });
+  }
+});
+
+app.post("/api/activity/sessions/:sessionId/heartbeat", (req, res) => {
+  try {
+    const ok = recordHeartbeat(req.params.sessionId);
+    if (!ok) {
+      res.status(404).json({ error: "Session not found." });
+      return;
+    }
+    res.status(204).end();
+  } catch (err) {
+    console.error(
+      "POST /api/activity/sessions/:sessionId/heartbeat failed:",
+      err,
+    );
+    res.status(500).json({ error: "Failed to record heartbeat." });
+  }
+});
+
+app.post("/api/activity/sessions/:sessionId/views", (req, res) => {
+  try {
+    const { slug } = req.body ?? {};
+    const result = recordPostView(req.params.sessionId, slug);
+
+    if (result === "no_session") {
+      res.status(404).json({ error: "Session not found." });
+      return;
+    }
+    if (result === "no_post") {
+      res.status(404).json({ error: "Post not found." });
+      return;
+    }
+    res.status(201).end();
+  } catch (err) {
+    console.error("POST /api/activity/sessions/:sessionId/views failed:", err);
+    res.status(500).json({ error: "Failed to record view." });
+  }
+});
+
+app.post("/api/activity/sessions/:sessionId/end", (req, res) => {
+  try {
+    const ok = endSession(req.params.sessionId);
+    if (!ok) {
+      res.status(404).json({ error: "Session not found." });
+      return;
+    }
+    res.status(204).end();
+  } catch (err) {
+    console.error("POST /api/activity/sessions/:sessionId/end failed:", err);
+    res.status(500).json({ error: "Failed to end session." });
+  }
+});
+
+app.get("/api/admin/activity/sessions", requireAdmin, (_req, res) => {
+  try {
+    res.json(getRecentActivity());
+  } catch (err) {
+    console.error("GET /api/admin/activity/sessions failed:", err);
+    res.status(500).json({ error: "Failed to fetch activity." });
+  }
+});
+
+startActivityCleanup();
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Blog backend running on port ${PORT}`);
