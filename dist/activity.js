@@ -8,6 +8,7 @@ const INACTIVITY_TIMEOUT_SECONDS = 5 * 60; // 5 minutes
 const RETENTION_HOURS = 24;
 // How often the background sweep runs (inactivity + retention purge).
 const SWEEP_INTERVAL_MS = 60 * 1000;
+const MAX_TAG_LENGTH = 40;
 // Session ids are our own crypto.randomUUID() output, nothing derived from
 // the client. This just guards against obviously-malformed input.
 function isValidSessionId(id) {
@@ -55,6 +56,31 @@ export function recordPostView(sessionId, slug) {
     db.prepare(`UPDATE visitor_sessions SET last_seen_at = datetime('now') WHERE id = ?`).run(sessionId);
     return "ok";
 }
+// Lets the admin label a session with a free-text guess (e.g. a name) once
+// they've read the timeline - purely their own annotation, not anything
+// collected from the visitor. An empty/null tag clears it. Works on ended
+// sessions too, since tagging normally happens after reviewing the day's log.
+export function setSessionTag(sessionId, tag) {
+    if (!isValidSessionId(sessionId))
+        return "no_session";
+    let nextTag;
+    if (tag === null || tag === undefined || (typeof tag === "string" && tag.trim() === "")) {
+        nextTag = null;
+    }
+    else if (typeof tag === "string" && tag.trim().length <= MAX_TAG_LENGTH) {
+        nextTag = tag.trim();
+    }
+    else {
+        return "invalid";
+    }
+    const exists = db
+        .prepare(`SELECT id FROM visitor_sessions WHERE id = ?`)
+        .get(sessionId);
+    if (!exists)
+        return "no_session";
+    db.prepare(`UPDATE visitor_sessions SET tag = ? WHERE id = ?`).run(nextTag, sessionId);
+    return "ok";
+}
 export function endSession(sessionId) {
     if (!isValidSessionId(sessionId))
         return false;
@@ -68,7 +94,7 @@ export function endSession(sessionId) {
 // each with its events in chronological order, ready to render as a timeline.
 export function getRecentActivity() {
     const sessions = db
-        .prepare(`SELECT id, started_at, last_seen_at, ended_at
+        .prepare(`SELECT id, started_at, last_seen_at, ended_at, tag
        FROM visitor_sessions
        WHERE started_at >= datetime('now', '-${RETENTION_HOURS} hours')
        ORDER BY started_at DESC`)
@@ -83,6 +109,7 @@ export function getRecentActivity() {
         lastSeenAt: s.last_seen_at,
         endedAt: s.ended_at,
         active: s.ended_at === null,
+        tag: s.tag,
         events: eventStmt.all(s.id).map((e) => ({
             type: e.type,
             postSlug: e.post_slug,

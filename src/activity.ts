@@ -27,8 +27,11 @@ export interface ActivitySession {
   lastSeenAt: string;
   endedAt: string | null;
   active: boolean;
+  tag: string | null;
   events: ActivityEvent[];
 }
+
+const MAX_TAG_LENGTH = 40;
 
 // Session ids are our own crypto.randomUUID() output, nothing derived from
 // the client. This just guards against obviously-malformed input.
@@ -96,6 +99,36 @@ export function recordPostView(
   return "ok";
 }
 
+export type SetTagResult = "ok" | "no_session" | "invalid";
+
+// Lets the admin label a session with a free-text guess (e.g. a name) once
+// they've read the timeline - purely their own annotation, not anything
+// collected from the visitor. An empty/null tag clears it. Works on ended
+// sessions too, since tagging normally happens after reviewing the day's log.
+export function setSessionTag(sessionId: unknown, tag: unknown): SetTagResult {
+  if (!isValidSessionId(sessionId)) return "no_session";
+
+  let nextTag: string | null;
+  if (tag === null || tag === undefined || (typeof tag === "string" && tag.trim() === "")) {
+    nextTag = null;
+  } else if (typeof tag === "string" && tag.trim().length <= MAX_TAG_LENGTH) {
+    nextTag = tag.trim();
+  } else {
+    return "invalid";
+  }
+
+  const exists = db
+    .prepare(`SELECT id FROM visitor_sessions WHERE id = ?`)
+    .get(sessionId);
+  if (!exists) return "no_session";
+
+  db.prepare(`UPDATE visitor_sessions SET tag = ? WHERE id = ?`).run(
+    nextTag,
+    sessionId,
+  );
+  return "ok";
+}
+
 export function endSession(sessionId: unknown): boolean {
   if (!isValidSessionId(sessionId)) return false;
   if (!getActiveSession(sessionId)) return false;
@@ -115,7 +148,7 @@ export function endSession(sessionId: unknown): boolean {
 export function getRecentActivity(): ActivitySession[] {
   const sessions = db
     .prepare(
-      `SELECT id, started_at, last_seen_at, ended_at
+      `SELECT id, started_at, last_seen_at, ended_at, tag
        FROM visitor_sessions
        WHERE started_at >= datetime('now', '-${RETENTION_HOURS} hours')
        ORDER BY started_at DESC`,
@@ -125,6 +158,7 @@ export function getRecentActivity(): ActivitySession[] {
     started_at: string;
     last_seen_at: string;
     ended_at: string | null;
+    tag: string | null;
   }[];
 
   const eventStmt = db.prepare(
@@ -140,6 +174,7 @@ export function getRecentActivity(): ActivitySession[] {
     lastSeenAt: s.last_seen_at,
     endedAt: s.ended_at,
     active: s.ended_at === null,
+    tag: s.tag,
     events: (
       eventStmt.all(s.id) as {
         type: ActivityEventType;

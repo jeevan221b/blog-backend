@@ -39,7 +39,8 @@ db.exec(`
     id TEXT PRIMARY KEY,
     started_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
-    ended_at TEXT
+    ended_at TEXT,
+    tag TEXT
   );
 
   CREATE TABLE IF NOT EXISTS visitor_events (
@@ -56,3 +57,13 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_visitor_sessions_started_at ON visitor_sessions(started_at);
   CREATE INDEX IF NOT EXISTS idx_visitor_sessions_last_seen_at ON visitor_sessions(last_seen_at);
 `);
+
+// Migration for DBs created before the `tag` column existed (CREATE TABLE IF
+// NOT EXISTS above only applies to brand-new tables). SQLite has no
+// "ADD COLUMN IF NOT EXISTS", so check first.
+const visitorSessionsColumns = db
+  .prepare(`PRAGMA table_info(visitor_sessions)`)
+  .all() as { name: string }[];
+if (!visitorSessionsColumns.some((c) => c.name === "tag")) {
+  db.exec(`ALTER TABLE visitor_sessions ADD COLUMN tag TEXT`);
+}

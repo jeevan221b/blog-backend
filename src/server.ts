@@ -12,6 +12,7 @@ import {
   getRecentActivity,
   recordHeartbeat,
   recordPostView,
+  setSessionTag,
   startActivityCleanup,
   startSession,
 } from "./activity.js";
@@ -523,6 +524,38 @@ app.get("/api/admin/activity/sessions", requireAdmin, (_req, res) => {
     res.status(500).json({ error: "Failed to fetch activity." });
   }
 });
+
+// Lets the admin label a session with a free-text guess (e.g. a name) after
+// reading the timeline - their own annotation, not anything collected from
+// the visitor. Send { tag: null } (or "") to clear it.
+app.patch(
+  "/api/admin/activity/sessions/:sessionId/tag",
+  requireAdmin,
+  (req, res) => {
+    try {
+      const { tag } = req.body ?? {};
+      const result = setSessionTag(req.params.sessionId, tag);
+
+      if (result === "no_session") {
+        res.status(404).json({ error: "Session not found." });
+        return;
+      }
+      if (result === "invalid") {
+        res
+          .status(400)
+          .json({ error: "Tag must be 40 characters or fewer." });
+        return;
+      }
+      res.status(204).end();
+    } catch (err) {
+      console.error(
+        "PATCH /api/admin/activity/sessions/:sessionId/tag failed:",
+        err,
+      );
+      res.status(500).json({ error: "Failed to update tag." });
+    }
+  },
+);
 
 startActivityCleanup();
 
