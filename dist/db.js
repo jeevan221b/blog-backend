@@ -1,10 +1,13 @@
+import "dotenv/config";
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-// Same location migrate-posts.mjs already writes to: ~/blog-data/blog.db
-const dataDir = path.join(os.homedir(), "blog-data");
-// const dataDir = path.join(os.homedir(), "Projects", "blog-data");
+// Where blog.db and uploads/ live. Defaults to ~/blog-data (the production
+// location, same as migrate-posts.mjs). Set BLOG_DATA_DIR in a local .env to
+// point a dev server at a throwaway database instead — production leaves the
+// var unset and is unaffected.
+export const dataDir = process.env.BLOG_DATA_DIR?.trim() || path.join(os.homedir(), "blog-data");
 const dbPath = path.join(dataDir, "blog.db");
 if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });

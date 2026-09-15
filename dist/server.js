@@ -1,7 +1,6 @@
 import "dotenv/config";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import bcrypt from "bcryptjs";
 import cors from "cors";
@@ -9,14 +8,20 @@ import express from "express";
 import multer, { MulterError } from "multer";
 import { endSession, getRecentActivity, recordHeartbeat, recordPostView, setSessionTag, startActivityCleanup, startSession, } from "./activity.js";
 import { requireAdmin, signAdminToken } from "./auth.js";
-import { db } from "./db.js";
+import { db, dataDir } from "./db.js";
 const app = express();
+// Behind nginx (127.0.0.1) in front of a cloudflared tunnel that terminates
+// the real public HTTPS connection - without this, req.protocol always
+// reads "http" (the plain-HTTP hop from nginx), and publicBaseUrl() below
+// would bake that into every uploaded image's URL regardless of
+// X-Forwarded-Proto.
+app.set("trust proxy", "loopback");
 app.use(cors());
 app.use(express.json());
 const PORT = 3000;
-// Same convention as db.ts's blog-data dir: a stable, non-repo location that
-// survives redeploys.
-const uploadsDir = path.join(os.homedir(), "blog-data", "uploads");
+// Keep uploads next to the database so BLOG_DATA_DIR moves both together
+// (production: ~/blog-data/uploads; dev: whatever BLOG_DATA_DIR points at).
+const uploadsDir = path.join(dataDir, "uploads");
 if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
 }
