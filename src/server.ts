@@ -50,29 +50,109 @@ app.use(
   }),
 );
 
-const ALLOWED_IMAGE_TYPES = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "image/gif",
+// The saved file's extension comes from this map, never from the uploaded
+// filename, so nginx can only ever serve uploads back as images (an "x.html"
+// or "x.svg" claiming to be image/png would otherwise run script on this
+// origin, where the admin token lives in localStorage).
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+};
+const ALLOWED_FILENAME_EXTENSIONS = new Set([
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".gif",
 ]);
 
 const upload = multer({
   storage: multer.diskStorage({
     destination: uploadsDir,
     filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname).toLowerCase();
-      cb(null, `${crypto.randomUUID()}${ext}`);
+      cb(null, `${crypto.randomUUID()}${IMAGE_EXTENSIONS[file.mimetype]}`);
     },
   }),
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
   fileFilter: (_req, file, cb) => {
-    if (!ALLOWED_IMAGE_TYPES.has(file.mimetype)) {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!IMAGE_EXTENSIONS[file.mimetype] || !ALLOWED_FILENAME_EXTENSIONS.has(ext)) {
       cb(new MulterError("LIMIT_UNEXPECTED_FILE", "image"));
       return;
     }
     cb(null, true);
   },
+});
+
+// Visitor IP for rate limiting. Public traffic arrives via cloudflared ->
+// nginx, so every request's socket address is 127.0.0.1; Cloudflare's
+// CF-Connecting-IP header carries the real one.
+function clientIp(req: express.Request): string {
+  const cf = req.get("cf-connecting-ip");
+  return (cf && cf.trim()) || req.ip || "unknown";
+}
+
+// Fixed-window, in-memory, per-IP limiter. `countOnly` decides which
+// responses use up an attempt (e.g. only failed logins).
+function rateLimit({
+  max,
+  windowMs,
+  message,
+  countOnly = () => true,
+}: {
+  max: number;
+  windowMs: number;
+  message: string;
+  countOnly?: (res: express.Response) => boolean;
+}): express.RequestHandler {
+  const hits = new Map<string, { resetAt: number; count: number }>();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [ip, entry] of hits) if (entry.resetAt <= now) hits.delete(ip);
+  }, windowMs).unref();
+
+  return (req, res, next) => {
+    const ip = clientIp(req);
+    const now = Date.now();
+    let entry = hits.get(ip);
+    if (!entry || entry.resetAt <= now) {
+      entry = { resetAt: now + windowMs, count: 0 };
+      hits.set(ip, entry);
+    }
+    if (entry.count >= max) {
+      res.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
+      res.status(429).json({ error: message });
+      return;
+    }
+    const current = entry;
+    res.on("finish", () => {
+      if (countOnly(res)) current.count += 1;
+    });
+    next();
+  };
+}
+
+// 5 wrong passwords per 15 minutes per IP; successful logins don't count.
+const loginLimiter = rateLimit({
+  max: 5,
+  windowMs: 15 * 60 * 1000,
+  message: "Too many failed login attempts. Try again in 15 minutes.",
+  countOnly: (res) => res.statusCode === 401,
+});
+
+// Anonymous activity endpoints write to the database, so cap how fast one
+// visitor can create sessions and send heartbeats/views.
+const activitySessionLimiter = rateLimit({
+  max: 10,
+  windowMs: 60 * 1000,
+  message: "Too many requests.",
+});
+const activityEventLimiter = rateLimit({
+  max: 60,
+  windowMs: 60 * 1000,
+  message: "Too many requests.",
 });
 
 function publicBaseUrl(req: express.Request): string {
@@ -98,7 +178,7 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-app.post("/api/auth/login", async (req, res) => {
+app.post("/api/auth/login", loginLimiter, async (req, res) => {
   try {
     const { password } = req.body ?? {};
     const passwordHash = process.env.ADMIN_PASSWORD_HASH;
@@ -461,7 +541,7 @@ app.delete("/api/posts/:slug", requireAdmin, (req, res) => {
 // accounts, no PII (no IP/UA/fingerprinting) - just an opaque session id the
 // frontend holds for the duration of a browsing session. See activity.ts.
 
-app.post("/api/activity/sessions", (_req, res) => {
+app.post("/api/activity/sessions", activitySessionLimiter, (_req, res) => {
   try {
     const { sessionId, startedAt } = startSession();
     res.status(201).json({ sessionId, startedAt });
@@ -471,7 +551,7 @@ app.post("/api/activity/sessions", (_req, res) => {
   }
 });
 
-app.post("/api/activity/sessions/:sessionId/heartbeat", (req, res) => {
+app.post("/api/activity/sessions/:sessionId/heartbeat", activityEventLimiter, (req, res) => {
   try {
     const ok = recordHeartbeat(req.params.sessionId);
     if (!ok) {
@@ -488,7 +568,7 @@ app.post("/api/activity/sessions/:sessionId/heartbeat", (req, res) => {
   }
 });
 
-app.post("/api/activity/sessions/:sessionId/views", (req, res) => {
+app.post("/api/activity/sessions/:sessionId/views", activityEventLimiter, (req, res) => {
   try {
     const { slug } = req.body ?? {};
     const result = recordPostView(req.params.sessionId, slug);
@@ -508,7 +588,7 @@ app.post("/api/activity/sessions/:sessionId/views", (req, res) => {
   }
 });
 
-app.post("/api/activity/sessions/:sessionId/end", (req, res) => {
+app.post("/api/activity/sessions/:sessionId/end", activityEventLimiter, (req, res) => {
   try {
     const ok = endSession(req.params.sessionId);
     if (!ok) {
